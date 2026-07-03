@@ -1,0 +1,487 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>西瓜射手 Watermelon Shooter</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            touch-action: manipulation; /* 停用雙擊縮放，提升觸控反應速度 */
+        }
+        body {
+            margin: 0;
+            padding: 0;
+            background: linear-gradient(135deg, #e8f5e9 0%, #ffebee 100%);
+            font-family: 'PingFang TC', 'Microsoft JhengHei', sans-serif;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            overflow: hidden;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        #game-container {
+            position: relative;
+            width: 100%;
+            max-width: 400px;
+            height: 100vh;
+            max-height: 600px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.15);
+            background-color: #fafafa;
+            overflow: hidden;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+            background-color: #fafafa;
+        }
+
+        /* 介面遮罩樣式 */
+        .overlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background-color: rgba(255, 255, 255, 0.95);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            z-index: 10;
+            text-align: center;
+            padding: 20px;
+        }
+
+        .hidden {
+            display: none !important;
+        }
+
+        h1 {
+            color: #2e7d32;
+            margin: 0 0 10px 0;
+            font-size: 1.8rem;
+        }
+
+        p {
+            color: #555;
+            font-size: 0.95rem;
+            line-height: 1.6;
+            margin: 0 0 20px 0;
+            max-width: 90%;
+        }
+
+        .btn {
+            background: #4caf50;
+            color: white;
+            border: none;
+            padding: 12px 35px;
+            font-size: 1.1rem;
+            font-weight: bold;
+            border-radius: 50px;
+            cursor: pointer;
+            box-shadow: 0 4px 15px rgba(76, 175, 80, 0.3);
+            transition: transform 0.1s;
+            outline: none;
+        }
+
+        .btn:active {
+            transform: scale(0.95);
+        }
+
+        .level-text {
+            color: #c62828;
+            font-weight: bold;
+            font-size: 1.1rem;
+            margin-bottom: 5px;
+        }
+    </style>
+</head>
+<body>
+
+<div id="game-container">
+    <!-- 遊戲畫布，固定內部邏輯解析度為 400x600 -->
+    <canvas id="gameCanvas" width="400" height="600"></canvas>
+
+    <!-- 開始畫面 -->
+    <div id="start-screen" class="overlay">
+        <h1>🍉 西瓜射手</h1>
+        <p>點擊畫面任何地方射出鉛筆！<br>避開西瓜上已有的鉛筆，射完所有筆即可過關。</p>
+        <button class="btn" id="start-btn">開始遊戲</button>
+    </div>
+
+    <!-- 關卡清除畫面 -->
+    <div id="clear-screen" class="overlay hidden">
+        <div class="level-text" id="clear-level-title">關卡完成！</div>
+        <h1>做得好！ 👍</h1>
+        <p>準備好迎接更快的旋轉挑戰了嗎？</p>
+        <button class="btn" id="next-btn">進入下一關</button>
+    </div>
+
+    <!-- 遊戲結束畫面 -->
+    <div id="gameover-screen" class="overlay hidden">
+        <h1 style="color: #c62828;">💥 遊戲結束</h1>
+        <p id="gameover-reason">鉛筆相撞了！請再接再厲。</p>
+        <button class="btn" style="background: #e53935;" id="retry-btn">重新挑戰</button>
+    </div>
+
+    <!-- 破關畫面 -->
+    <div id="victory-screen" class="overlay hidden">
+        <div class="level-text">🏆 終極勝利</div>
+        <h1 style="color: #2e7d32;">恭喜完美通關！</h1>
+        <p>你成功克服了所有三個高難度關卡！</p>
+        <button class="btn" id="replay-btn">再玩一次</button>
+    </div>
+</div>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+
+    // 遊戲參數與狀態
+    let currentLevel = 1;
+    let targetPencils = 5;
+    let pencilsLeft = 5;
+    let rotationAngle = 0;
+    let rotationSpeed = 0.02;
+    let stuckPencils = []; 
+    let flyingPencil = null; 
+    let gameState = 'START'; 
+    let frameCount = 0;
+
+    const cx = 200; 
+    const cy = 200; 
+    const watermelonRadius = 80;
+    const pencilLength = 70;
+    const pencilWidth = 10;
+
+    // 音效系統
+    let audioCtx = null;
+
+    function initAudio() {
+        if (audioCtx) return;
+        try {
+            audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        } catch (e) {
+            console.warn("此瀏覽器不支援 Web Audio API");
+        }
+    }
+
+    function resumeAudio() {
+        if (audioCtx && audioCtx.state === 'suspended') {
+            audioCtx.resume();
+        }
+    }
+
+    function playSound(type) {
+        if (!audioCtx) return;
+        try {
+            resumeAudio();
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+
+            if (type === 'shoot') {
+                osc.type = 'triangle';
+                osc.frequency.setValueAtTime(150, audioCtx.currentTime);
+                osc.frequency.exponentialRampToValueAtTime(600, audioCtx.currentTime + 0.1);
+                gain.gain.setValueAtTime(0.15, audioCtx.currentTime);
+                gain.gain.linearRampToValueAtTime(0.01, audioCtx.currentTime + 0.1);
+                osc.start();
+                osc.stop(audioCtx.currentTime + 0.1);
+            } else if (type === 'stick') {
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(300, audioCtx.currentTime);
+                osc.frequency.exponentialRampToValueAtTime(80, audioCtx.currentTime + 0.08);
+                gain.gain.setValueAtTime(0.3, audioCtx.currentTime);
+                gain.gain.linearRampToValueAtTime(0.01, audioCtx.currentTime + 0.08);
+                osc.start();
+                osc.stop(audioCtx.currentTime + 0.08);
+            } else if (type === 'gameover') {
+                osc.type = 'sawtooth';
+                osc.frequency.setValueAtTime(180, audioCtx.currentTime);
+                osc.frequency.linearRampToValueAtTime(50, audioCtx.currentTime + 0.4);
+                gain.gain.setValueAtTime(0.2, audioCtx.currentTime);
+                gain.gain.linearRampToValueAtTime(0.01, audioCtx.currentTime + 0.4);
+                osc.start();
+                osc.stop(audioCtx.currentTime + 0.4);
+            } else if (type === 'win') {
+                const notes = [261.63, 329.63, 392.00, 523.25];
+                notes.forEach((freq, idx) => {
+                    const o = audioCtx.createOscillator();
+                    const g = audioCtx.createGain();
+                    o.connect(g);
+                    g.connect(audioCtx.destination);
+                    o.type = 'sine';
+                    o.frequency.setValueAtTime(freq, audioCtx.currentTime + idx * 0.08);
+                    g.gain.setValueAtTime(0.1, audioCtx.currentTime + idx * 0.08);
+                    g.gain.linearRampToValueAtTime(0.01, audioCtx.currentTime + idx * 0.08 + 0.2);
+                    o.start(audioCtx.currentTime + idx * 0.08);
+                    o.stop(audioCtx.currentTime + idx * 0.08 + 0.25);
+                });
+            }
+        } catch (e) {
+            console.warn("播放音效失敗", e);
+        }
+    }
+
+    const levelSettings = {
+        1: { target: 5, baseSpeed: 0.02, speedType: 'constant', initialAngles: [] },
+        2: { target: 10, baseSpeed: 0.035, speedType: 'reverse', initialAngles: [0, Math.PI] },
+        3: { target: 15, baseSpeed: 0.045, speedType: 'sine', initialAngles: [0, Math.PI * 0.6, Math.PI * 1.3] }
+    };
+
+    function startGame(levelNum) {
+        initAudio();
+        resumeAudio();
+        currentLevel = levelNum;
+        const config = levelSettings[currentLevel];
+        targetPencils = config.target;
+        pencilsLeft = config.target;
+        rotationAngle = 0;
+        flyingPencil = null;
+        frameCount = 0;
+        stuckPencils = [...config.initialAngles];
+
+        if (config.speedType === 'reverse') {
+            rotationSpeed = config.baseSpeed;
+        }
+
+        document.getElementById('start-screen').classList.add('hidden');
+        document.getElementById('clear-screen').classList.add('hidden');
+        document.getElementById('gameover-screen').classList.add('hidden');
+        document.getElementById('victory-screen').classList.add('hidden');
+
+        gameState = 'PLAYING';
+    }
+
+    // 統一觸控與滑鼠事件，避免手機點擊無效
+    function handleAction(e) {
+        // 如果點擊的是按鈕，不觸發發射鉛筆
+        if (e.target.tagName === 'BUTTON') return;
+        
+        initAudio();
+        resumeAudio();
+
+        if (gameState !== 'PLAYING') return;
+        if (flyingPencil !== null) return; 
+
+        playSound('shoot');
+        flyingPencil = {
+            y: 500, 
+            speed: 24 
+        };
+    }
+
+    // 使用 pointerdown 以求在手機與桌機都有最佳反應
+    window.addEventListener('pointerdown', handleAction);
+    
+    // 鍵盤空白鍵支援
+    window.addEventListener('keydown', function(e) {
+        if (e.code === 'Space') {
+            handleAction(e);
+        }
+    });
+
+    // 綁定 UI 按鈕事件
+    document.getElementById('start-btn').addEventListener('click', (e) => { e.stopPropagation(); startGame(1); });
+    document.getElementById('next-btn').addEventListener('click', (e) => { e.stopPropagation(); startGame(currentLevel + 1); });
+    document.getElementById('retry-btn').addEventListener('click', (e) => { e.stopPropagation(); startGame(currentLevel); });
+    document.getElementById('replay-btn').addEventListener('click', (e) => { e.stopPropagation(); startGame(1); });
+
+
+    function drawPencil(x, y, angle, length, width) {
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(angle);
+
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(width * 1.5, -width / 2);
+        ctx.lineTo(width * 1.5, width / 2);
+        ctx.closePath();
+        ctx.fillStyle = '#ffcc80';
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(width * 0.6, -width / 5);
+        ctx.lineTo(width * 0.6, width / 5);
+        ctx.closePath();
+        ctx.fillStyle = '#37474f';
+        ctx.fill();
+
+        ctx.fillStyle = '#ffeb3b';
+        ctx.fillRect(width * 1.5, -width / 2, length - width * 3, width);
+
+        ctx.fillStyle = '#fdd835';
+        ctx.fillRect(width * 1.5, -width / 6, length - width * 3, width / 3);
+
+        ctx.fillStyle = '#b0bec5';
+        ctx.fillRect(length - width * 1.5, -width / 2, width * 0.5, width);
+
+        ctx.fillStyle = '#ff8a80';
+        ctx.fillRect(length - width, -width / 2, width, width);
+
+        ctx.restore();
+    }
+
+    function drawWatermelon(angle) {
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(angle);
+
+        const slices = 12;
+        for (let i = 0; i < slices; i++) {
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.arc(0, 0, watermelonRadius, (i * 2 * Math.PI) / slices, ((i + 1) * 2 * Math.PI) / slices);
+            ctx.fillStyle = (i % 2 === 0) ? '#2e7d32' : '#1b5e20';
+            ctx.fill();
+        }
+
+        ctx.beginPath();
+        ctx.arc(0, 0, watermelonRadius * 0.85, 0, Math.PI * 2);
+        ctx.fillStyle = '#f1f8e9';
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.arc(0, 0, watermelonRadius * 0.78, 0, Math.PI * 2);
+        ctx.fillStyle = '#ff5252';
+        ctx.fill();
+
+        ctx.fillStyle = '#212121';
+        const seedAngles = [0, 0.5, 1.1, 1.6, 2.2, 2.8, 3.4, 4.0, 4.5, 5.1, 5.7];
+        seedAngles.forEach(sa => {
+            ctx.save();
+            ctx.rotate(sa);
+            ctx.beginPath();
+            ctx.ellipse(watermelonRadius * 0.45, 0, 4, 2, 0, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+        });
+
+        ctx.restore();
+    }
+
+    function checkCollision() {
+        const hitAngle = Math.PI / 2;
+        const tolerance = 0.16; 
+
+        for (let i = 0; i < stuckPencils.length; i++) {
+            let absAngle = (stuckPencils[i] + rotationAngle) % (Math.PI * 2);
+            if (absAngle < 0) absAngle += Math.PI * 2;
+
+            let diff = Math.abs(absAngle - hitAngle);
+            if (diff > Math.PI) {
+                diff = Math.PI * 2 - diff;
+            }
+
+            if (diff < tolerance) {
+                return true; 
+            }
+        }
+        return false;
+    }
+
+    function gameLoop() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        frameCount++;
+
+        if (gameState === 'PLAYING') {
+            const config = levelSettings[currentLevel];
+            if (config.speedType === 'sine') {
+                rotationSpeed = 0.05 * Math.sin(frameCount * 0.015) + 0.01;
+            } else if (config.speedType === 'reverse') {
+                if (frameCount % 150 === 0) {
+                    rotationSpeed = -rotationSpeed;
+                }
+            } else {
+                rotationSpeed = config.baseSpeed;
+            }
+
+            rotationAngle += rotationSpeed;
+            rotationAngle = (rotationAngle + Math.PI * 2) % (Math.PI * 2);
+
+            if (flyingPencil) {
+                flyingPencil.y -= flyingPencil.speed;
+
+                if (flyingPencil.y <= cy + watermelonRadius) {
+                    if (checkCollision()) {
+                        playSound('gameover');
+                        gameState = 'GAMEOVER';
+                        document.getElementById('gameover-reason').innerText = `在第 ${currentLevel} 關射出第 ${targetPencils - pencilsLeft + 1} 枝鉛筆時相撞了！`;
+                        document.getElementById('gameover-screen').classList.remove('hidden');
+                    } else {
+                        playSound('stick');
+                        let relativeAngle = Math.PI / 2 - rotationAngle;
+                        stuckPencils.push(relativeAngle);
+                        pencilsLeft--;
+                        flyingPencil = null;
+
+                        if (pencilsLeft === 0) {
+                            playSound('win');
+                            if (currentLevel < 3) {
+                                gameState = 'LEVEL_CLEAR';
+                                document.getElementById('clear-level-title').innerText = `🎉 恭喜通過第 ${currentLevel} 關！`;
+                                document.getElementById('clear-screen').classList.remove('hidden');
+                            } else {
+                                gameState = 'VICTORY';
+                                document.getElementById('victory-screen').classList.remove('hidden');
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        drawWatermelon(rotationAngle);
+
+        stuckPencils.forEach(relAngle => {
+            const absAngle = relAngle + rotationAngle;
+            const px = cx + watermelonRadius * Math.cos(absAngle);
+            const py = cy + watermelonRadius * Math.sin(absAngle);
+            drawPencil(px, py, absAngle, pencilLength, pencilWidth);
+        });
+
+        if (gameState === 'PLAYING') {
+            if (flyingPencil) {
+                drawPencil(cx, flyingPencil.y, Math.PI / 2, pencilLength, pencilWidth);
+            } else if (pencilsLeft > 0) {
+                drawPencil(cx, 500, Math.PI / 2, pencilLength, pencilWidth);
+            }
+        }
+
+        // 繪製 UI
+        ctx.fillStyle = '#1b5e20';
+        ctx.font = 'bold 22px sans-serif';
+        ctx.fillText(`第 ${currentLevel} 關`, 25, 45);
+
+        ctx.fillStyle = '#555';
+        ctx.font = '16px sans-serif';
+        ctx.fillText(`剩餘鉛筆: ${pencilsLeft} / ${targetPencils}`, 25, 75);
+
+        const iconW = 6;
+        const iconL = 25;
+        const iconStartX = 25;
+        const iconStartY = 560;
+        for (let i = 0; i < pencilsLeft; i++) {
+            drawPencil(iconStartX + i * 11, iconStartY, -Math.PI / 2, iconL, iconW);
+        }
+
+        requestAnimationFrame(gameLoop);
+    }
+
+    gameLoop();
+</script>
+</body>
+</html>
